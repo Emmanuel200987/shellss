@@ -5,6 +5,14 @@ on:
   pull_request:
 
 jobs:
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify PowerShell installer
+        shell: powershell
+        run: .\tests\install-windows-smoke.ps1
+
   test:
     strategy:
       matrix:

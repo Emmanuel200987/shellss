@@ -6,24 +6,40 @@ A terminal music player and multimedia downloader written in Rust. Search and pl
 
 ### Windows PowerShell
 
-Install Rust, Git and the Visual Studio C++ Build Tools first. Install the playback tools with
-
-```powershell
-winget install --id yt-dlp.yt-dlp -e
-winget install --id Gyan.FFmpeg -e
-winget install --id DenoLand.Deno -e
-```
-
-Open a new PowerShell window, then run
+Use the native PowerShell installer on Windows 10 or 11. Install [Git](https://git-scm.com/download/win) and make sure `winget` is available through Windows App Installer.
 
 ```powershell
 git clone https://github.com/Emmanuel200987/shellss.git
 cd shellss
-cargo install --path . --locked --force
+.\install.ps1 -InstallPrerequisites -InstallMediaTools
+```
+
+The optional flags install missing Rust, Visual Studio C++ Build Tools, yt-dlp, FFmpeg and Deno through winget. Visual Studio Build Tools can require administrator approval, a large download and a restart. If requested, restart Windows and rerun the installer. If Rust and the C++ tools are already installed, omit `-InstallPrerequisites`. Omit `-InstallMediaTools` for local playback only.
+
+If PowerShell blocks the script, review it and run it in a process with a temporary execution policy
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -InstallPrerequisites -InstallMediaTools
+```
+
+The installer builds the release binary with Cargo and installs it in `%LOCALAPPDATA%\shellss\bin`. It creates `%USERPROFILE%\.config\shellss\config.toml` using your Windows Music and Documents folders if the configuration does not exist. Existing settings are preserved. The installer adds the binary directory to your user PATH. Use `-NoModifyPath` to skip this change or `-WhatIf` to preview the actions.
+
+Open a new PowerShell window and run
+
+```powershell
 shellss
 ```
 
-If you already cloned the repository, run `git pull` inside it before reinstalling. Press `/`, type a song name, press Enter to leave the search field, select a YouTube result and press Enter again.
+To update an existing installation, close shellss and run these commands inside the cloned repository
+
+```powershell
+git pull
+.\install.ps1 -InstallMediaTools
+```
+
+If Windows still launches an older Cargo-installed copy, inspect the resolved commands with `Get-Command shellss -All` or run `& "$env:LOCALAPPDATA\shellss\bin\shellss.exe"` directly.
+
+Press `/`, type a song name, press Enter to leave the search field, select a YouTube result and press Enter again. Press `d` to download it to the active playlist.
 
 ### Linux, macOS and WSL
 
@@ -112,14 +128,11 @@ Import copies track references and titles into the local playlist. Spotify track
 **Windows PowerShell**
 
 ```powershell
-winget install --id yt-dlp.yt-dlp -e
-winget install --id Gyan.FFmpeg -e
-winget install --id DenoLand.Deno -e
 git pull
-cargo install --path . --locked --force
+.\install.ps1 -InstallPrerequisites -InstallMediaTools
 ```
 
-Run the last two commands inside the cloned shellss repository. Open a new PowerShell window after installing tools. Stop any running shellss process before reinstalling.
+Run these commands inside the cloned shellss repository. Open a new PowerShell window after installing tools. Stop any running shellss process before reinstalling.
 
 **Ubuntu / Debian / WSL**
 
@@ -231,7 +244,7 @@ cargo clippy --locked --all-targets -- -D warnings
 sh tests/install-smoke.sh
 ```
 
-The unit tests do not require credentials or an audio device. The installer smoke test uses a temporary home directory and simulated build tools.
+On Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\install-windows-smoke.ps1`. The unit tests do not require credentials or an audio device. Installer smoke tests use a temporary home directory and simulated build tools.
 
 ## License
 
