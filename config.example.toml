@@ -1,0 +1,31 @@
+streams = []
+
+[paths]
+music = "~/Music/shellss"
+videos = "~/Documents/shellss/Videos"
+cache = "~/.cache/shellss"
+
+[theme]
+accent = "cyan"
+muted = "gray"
+text = "white"
+background = "black"
+
+[keys]
+search = "/"
+play = "space"
+next = "n"
+previous = "p"
+volume_up = "+"
+volume_down = "-"
+repeat = "r"
+shuffle = "s"
+queue = "q"
+download = "d"
+focus = "tab"
+quit = "ctrl+c"
+
+[catalog]
+youtube = true
+spotify = true
+
