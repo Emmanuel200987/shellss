@@ -1,8 +1,29 @@
 # shellss
 
-A terminal music player and multimedia downloader written in Rust. Browse your local library, play authorized radio streams, search music catalogs, and manage a playback queue with an animated terminal cat.
+A terminal music player and multimedia downloader written in Rust. Search and play YouTube results, control Spotify Connect playback, browse your local library, and manage a queue with an animated terminal cat.
 
 ## Installation
+
+### Windows PowerShell
+
+Install Rust, Git and the Visual Studio C++ Build Tools first. Install the playback tools with
+
+```powershell
+winget install --id yt-dlp.yt-dlp -e
+winget install --id Gyan.FFmpeg -e
+winget install --id DenoLand.Deno -e
+```
+
+Open a new PowerShell window, then run
+
+```powershell
+git clone https://github.com/Emmanuel200987/shellss.git
+cd shellss
+cargo install --path . --locked --force
+shellss
+```
+
+If you already cloned the repository, run `git pull` inside it before reinstalling. Press `/`, type a song name, press Enter to leave the search field, select a YouTube result and press Enter again.
 
 ### Linux, macOS and WSL
 
@@ -26,7 +47,7 @@ shellss
 
 The installer builds a release binary, installs it in `~/.local/bin`, and creates `~/.config/shellss/config.toml` if it does not already exist. It adds the binary directory to the appropriate Bash, Zsh or Fish startup configuration. Open a new terminal to apply the PATH change. To manage PATH yourself, run `sh install.sh --no-modify-path`. Existing configuration is preserved on reinstall. The installer does not install system packages or use sudo.
 
-Install `ffmpeg` for radio playback and local video processing. URL video downloads also require `yt-dlp`. These tools are optional for local music playback.
+Install `ffmpeg` for YouTube and radio playback and local video processing. YouTube search and playback use `yt-dlp`, which may also require a supported JavaScript runtime such as Deno. These tools are optional for local music playback.
 
 ## Usage
 
@@ -69,7 +90,7 @@ name = "My authorized radio"
 url = "https://example.org/radio.mp3"
 ```
 
-YouTube and Spotify metadata searches require credentials in the environment and must be enabled in `[catalog]`.
+YouTube search works with yt-dlp without an API key. An optional YouTube Data API key can be used for search. Enable providers in `[catalog]`.
 
 ```sh
 export YOUTUBE_API_KEY="..."
@@ -77,7 +98,23 @@ export SPOTIFY_CLIENT_ID="..."
 export SPOTIFY_CLIENT_SECRET="..."
 ```
 
-Keep credentials out of the repository. Spotify uses the Client Credentials flow for public metadata. The CLI prints result links. API quotas, market restrictions and authentication errors can affect remote search. Local search remains available.
+Keep credentials out of the repository. Spotify Client Credentials are for public metadata only. The CLI prints result links. API quotas, market restrictions and authentication errors can affect remote search. Local search remains available.
+
+## Spotify playback
+
+Spotify playback uses the official Spotify Connect API. It requires Spotify Premium, an eligible Spotify developer application and an active Spotify device. Open the Spotify app and start or pause a track on that device.
+
+1. Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+2. Add `http://127.0.0.1:8888/callback` as a redirect URI in the app settings.
+3. Copy the app's Client ID and run
+
+```sh
+shellss spotify-login --client-id YOUR_CLIENT_ID
+```
+
+Open the URL printed by the command and authorize access. The session is saved under `~/.config/shellss/spotify-session.json` and refreshed automatically. Protect this file as a credential. If your app is in development mode, check the dashboard's user access requirements. You can set `SPOTIFY_DEVICE_ID` to target a specific Connect device.
+
+Search again in the TUI and select a Spotify result to play it on the active device. Playback, volume, pause and resume are controlled through Spotify Connect.
 
 ## Architecture
 
@@ -95,16 +132,20 @@ shellss/
 │   ├── catalog.rs
 │   ├── download.rs
 │   ├── mascot.rs
-│   └── ui.rs
+│   ├── ui.rs
+│   ├── youtube.rs
+│   └── spotify.rs
 └── tests/
     └── install-smoke.sh
 ```
 
-`main` defines the CLI, `model` represents sources, and `config` loads settings. `audio` controls Rodio and decodes radio streams through FFmpeg. `catalog` scans the library and implements metadata adapters. `download` handles direct audio and delegates video to yt-dlp or FFmpeg. `ui` handles interaction and `mascot` renders the cat.
+`main` defines the CLI, `model` represents sources, and `config` loads settings. `audio` controls Rodio and decodes streams through FFmpeg. `catalog` scans the library and implements metadata adapters. `youtube` searches and resolves audio streams. `spotify` manages authorization and Connect commands. `download` handles direct audio and delegates video to yt-dlp or FFmpeg. `ui` handles interaction and `mascot` renders the cat.
 
 ## Technical and legal limits
 
-YouTube and Spotify catalog adapters return metadata and links. Full Spotify playback and DRM decryption are not implemented. To add a playable provider, extend `Source` and connect its playback in `audio` and `ui`. The configured cache directory is reserved for future adapters. Downloaded audio currently lives in the music library.
+YouTube playback resolves an audio stream through yt-dlp and decodes it with FFmpeg. Availability depends on YouTube and yt-dlp. Spotify playback runs on a Spotify Connect device. Premium accounts are required by the playback API. shellss cannot guarantee ad-free playback or remove ads embedded in a recording. Use services and content in accordance with their terms.
+
+To add a playable provider, extend `Source` and connect its playback in `audio` and `ui`. The configured cache directory is reserved for future adapters. Downloaded audio currently lives in the music library.
 
 Local formats include MP3, FLAC, WAV, Ogg/Vorbis and supported AAC/M4A files. Direct audio downloads require a supported URL extension and are limited to 512 MiB. Video downloads request the best available format through yt-dlp and may fail due to provider changes or access restrictions.
 

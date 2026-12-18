@@ -4,7 +4,9 @@ mod config;
 mod download;
 mod mascot;
 mod model;
+mod spotify;
 mod ui;
+mod youtube;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -25,6 +27,10 @@ enum Command {
         query: String,
     },
     Library,
+    SpotifyLogin {
+        #[arg(long)]
+        client_id: String,
+    },
     Download {
         #[command(subcommand)]
         kind: Download,
@@ -44,6 +50,7 @@ async fn main() -> Result<()> {
     config.create_dirs()?;
     match cli.command {
         None => ui::run(config).await?,
+        Some(Command::SpotifyLogin { client_id }) => spotify::login(client_id).await?,
         Some(Command::Library) => {
             for track in catalog::library(&config.paths.music, "") {
                 println!("{}", track.title);

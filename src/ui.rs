@@ -5,6 +5,7 @@ use crate::{
     download,
     mascot::{self, Mood},
     model::{Source, Track},
+    spotify, youtube,
 };
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -24,7 +25,19 @@ use tokio::sync::mpsc;
 enum Message {
     Search(u64, Vec<Track>, Vec<String>),
     Download(Result<std::path::PathBuf>),
+    Youtube(u64, Result<String>),
+    Spotify(u64, RemoteReply, Result<Option<spotify::Playback>>),
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemoteReply {
+    Started,
+    Control,
+    Poll,
+    Silent,
+}
+
+type RemoteCommand = (u64, RemoteReply, spotify::Command);
 
 struct App {
     config: Config,
@@ -47,6 +60,16 @@ struct App {
     repeat: bool,
     shuffle: bool,
     status: String,
+    remote: Option<mpsc::UnboundedSender<RemoteCommand>>,
+    messages: Option<mpsc::UnboundedSender<Message>>,
+    playback_generation: u64,
+    resolving: bool,
+    remote_playing: bool,
+    remote_ready: bool,
+    remote_seen: bool,
+    remote_misses: u8,
+    poll_pending: bool,
+    last_poll: Instant,
 }
 
 fn key_name(key: KeyEvent) -> String {
@@ -101,6 +124,16 @@ impl App {
             repeat: false,
             shuffle: false,
             status: "Ready".into(),
+            remote: None,
+            messages: None,
+            playback_generation: 0,
+            resolving: false,
+            remote_playing: false,
+            remote_ready: false,
+            remote_seen: false,
+            remote_misses: 0,
+            poll_pending: false,
+            last_poll: Instant::now(),
         };
         app.filter();
         app
@@ -175,6 +208,72 @@ impl App {
                 self.library = catalog::library(&self.config.paths.music, "");
                 self.changed();
             }
+            Message::Youtube(generation, result) if generation == self.playback_generation => {
+                self.resolving = false;
+                let result = result.and_then(|url| self.player.play_stream(&url));
+                if let Err(error) = result {
+                    self.current = None;
+                    self.status = format!("YouTube: {error}");
+                } else {
+                    self.status = "Playing YouTube".into();
+                }
+            }
+            Message::Spotify(generation, reply, result)
+                if generation == self.playback_generation =>
+            {
+                if reply == RemoteReply::Silent {
+                    return;
+                }
+                if reply == RemoteReply::Poll {
+                    self.poll_pending = false;
+                }
+                match result {
+                    Err(error) => {
+                        self.status = format!("Spotify: {error}");
+                        if reply == RemoteReply::Started {
+                            self.current = None;
+                            self.remote_ready = false;
+                            self.remote_playing = false;
+                        }
+                    }
+                    Ok(playback) => match reply {
+                        RemoteReply::Started => {
+                            self.remote_ready = true;
+                            self.last_poll = Instant::now();
+                            self.status = "Playing on Spotify Connect".into();
+                        }
+                        RemoteReply::Poll => {
+                            let expected = self.current.as_ref().and_then(|t| match &t.source {
+                                Source::Spotify(url) => spotify::track_uri(url).ok(),
+                                _ => None,
+                            });
+                            if let Some(state) = playback {
+                                if state.uri == expected && expected.is_some() {
+                                    self.remote_seen = true;
+                                    self.remote_misses = 0;
+                                    self.remote_playing = state.playing;
+                                } else if self.remote_seen {
+                                    self.next(true);
+                                } else {
+                                    self.remote_misses = self.remote_misses.saturating_add(1);
+                                }
+                            } else {
+                                self.remote_misses = self.remote_misses.saturating_add(1);
+                            }
+                            if self.remote_misses >= 3 {
+                                self.current = None;
+                                self.remote_ready = false;
+                                self.remote_playing = false;
+                                self.status =
+                                    "Spotify playback was not detected. Open a Spotify device."
+                                        .into();
+                            }
+                        }
+                        _ => {}
+                    },
+                }
+            }
+            _ => {}
         }
     }
 
@@ -186,7 +285,64 @@ impl App {
         }
     }
 
+    fn remote_command(&self, reply: RemoteReply, command: spotify::Command) {
+        if let Some(remote) = &self.remote {
+            let _ = remote.send((self.playback_generation, reply, command));
+        }
+    }
+
+    fn commit_track(&mut self, track: Track, remember: bool) {
+        if matches!(
+            self.current.as_ref().map(|t| &t.source),
+            Some(Source::Spotify(_))
+        ) {
+            self.remote_command(RemoteReply::Silent, spotify::Command::Pause);
+        }
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        if remember {
+            if let Some(old) = self.current.take() {
+                self.history.push(old);
+            }
+        }
+        self.current = Some(track);
+        self.resolving = false;
+        self.remote_ready = false;
+        self.remote_seen = false;
+        self.remote_misses = 0;
+        self.poll_pending = false;
+        self.remote_playing = false;
+    }
+
     fn start(&mut self, track: Track, remember: bool) {
+        if let Source::Youtube(url) = &track.source {
+            let url = url.clone();
+            let Some(messages) = self.messages.clone() else {
+                return;
+            };
+            self.player.stop();
+            self.commit_track(track, remember);
+            self.resolving = true;
+            self.status = "Connecting to YouTube…".into();
+            let generation = self.playback_generation;
+            tokio::spawn(async move {
+                let result = youtube::resolve(&url).await;
+                let _ = messages.send(Message::Youtube(generation, result));
+            });
+            return;
+        }
+        if let Source::Spotify(url) = &track.source {
+            if !spotify::logged_in() {
+                self.status = "Run shellss spotify-login --client-id YOUR_CLIENT_ID first".into();
+                return;
+            }
+            let url = url.clone();
+            self.player.stop();
+            self.commit_track(track, remember);
+            self.remote_playing = true;
+            self.status = "Connecting to Spotify…".into();
+            self.remote_command(RemoteReply::Started, spotify::Command::Play(url));
+            return;
+        }
         let result = match &track.source {
             Source::Local(path) => self.player.play_file(path),
             Source::Stream(url) => {
@@ -199,20 +355,12 @@ impl App {
                     self.player.play_stream(url)
                 }
             }
-            Source::Youtube(_) | Source::Spotify(_) => {
-                self.status = "Metadata only. Use shellss search to see the link.".into();
-                return;
-            }
+            Source::Youtube(_) | Source::Spotify(_) => unreachable!(),
         };
         match result {
             Ok(()) => {
-                if remember {
-                    if let Some(old) = self.current.take() {
-                        self.history.push(old);
-                    }
-                }
                 self.status = format!("Playing: {}", track.title);
-                self.current = Some(track);
+                self.commit_track(track, remember);
             }
             Err(e) => self.status = format!("Audio: {e}"),
         }
@@ -237,7 +385,7 @@ impl App {
             let playable: Vec<_> = self
                 .results
                 .iter()
-                .filter(|t| matches!(t.source, Source::Local(_) | Source::Stream(_)))
+                .filter(|t| !matches!(&t.source, Source::Spotify(_)) || spotify::logged_in())
                 .cloned()
                 .collect();
             let current = self
@@ -348,7 +496,22 @@ impl App {
                 self.start(track, true);
             }
         } else if name == keys.play {
-            if self.current.is_some() && !self.player.ended() {
+            if matches!(
+                self.current.as_ref().map(|t| &t.source),
+                Some(Source::Spotify(_))
+            ) {
+                if self.remote_ready {
+                    self.remote_playing = !self.remote_playing;
+                    let command = if self.remote_playing {
+                        spotify::Command::Resume
+                    } else {
+                        spotify::Command::Pause
+                    };
+                    self.remote_command(RemoteReply::Control, command);
+                }
+            } else if self.resolving {
+                self.status = "Connecting to YouTube…".into();
+            } else if self.current.is_some() && !self.player.ended() {
                 self.player.toggle();
             } else if let Some(track) = self.selected_track() {
                 self.start(track, true);
@@ -363,19 +526,37 @@ impl App {
             }
         } else if name == keys.volume_up {
             self.player.adjust(0.05);
+            if matches!(
+                self.current.as_ref().map(|t| &t.source),
+                Some(Source::Spotify(_))
+            ) {
+                self.remote_command(
+                    RemoteReply::Control,
+                    spotify::Command::Volume((self.player.volume * 100.0).round() as u8),
+                );
+            }
         } else if name == keys.volume_down {
             self.player.adjust(-0.05);
+            if matches!(
+                self.current.as_ref().map(|t| &t.source),
+                Some(Source::Spotify(_))
+            ) {
+                self.remote_command(
+                    RemoteReply::Control,
+                    spotify::Command::Volume((self.player.volume * 100.0).round() as u8),
+                );
+            }
         } else if name == keys.repeat {
             self.repeat = !self.repeat;
         } else if name == keys.shuffle {
             self.shuffle = !self.shuffle;
         } else if name == keys.queue {
             if let Some(track) = self.selected_track() {
-                if matches!(track.source, Source::Local(_) | Source::Stream(_)) {
+                if !matches!(&track.source, Source::Spotify(_)) || spotify::logged_in() {
                     self.queue.push_back(track);
                     self.status = "Added to queue".into();
                 } else {
-                    self.status = "This result contains metadata only".into();
+                    self.status = "Sign in to Spotify before adding this track".into();
                 }
             }
         } else if name == keys.download {
@@ -460,9 +641,9 @@ fn draw(frame: &mut Frame, app: &App, tick: usize) {
         .split(rows[2]);
     let mood = if app.downloading {
         Mood::Downloading
-    } else if app.searching || app.editing {
+    } else if app.searching || app.editing || app.resolving {
         Mood::Searching
-    } else if app.player.playing() {
+    } else if app.player.playing() || app.remote_playing {
         Mood::Playing
     } else if app.offline {
         Mood::Offline
@@ -508,12 +689,32 @@ pub async fn run(config: Config) -> Result<()> {
 async fn run_loop(terminal: &mut DefaultTerminal, config: Config) -> Result<()> {
     let mut app = App::new(config);
     let (tx, mut rx) = mpsc::unbounded_channel();
+    let (remote_tx, mut remote_rx) = mpsc::unbounded_channel::<RemoteCommand>();
+    app.remote = Some(remote_tx);
+    app.messages = Some(tx.clone());
+    let remote_messages = tx.clone();
+    tokio::spawn(async move {
+        while let Some((generation, reply, command)) = remote_rx.recv().await {
+            let result = spotify::execute(command).await;
+            if reply != RemoteReply::Silent {
+                let _ = remote_messages.send(Message::Spotify(generation, reply, result));
+            }
+        }
+    });
     let mut tick = 0;
     loop {
         while let Ok(message) = rx.try_recv() {
             app.message(message);
         }
         app.tick_search(&tx);
+        if app.remote_ready
+            && !app.poll_pending
+            && app.last_poll.elapsed() >= Duration::from_secs(3)
+        {
+            app.poll_pending = true;
+            app.last_poll = Instant::now();
+            app.remote_command(RemoteReply::Poll, spotify::Command::Poll);
+        }
         if app.player.ended() && app.current.is_some() {
             if app.player.stream_failed() {
                 app.player.stop();

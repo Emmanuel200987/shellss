@@ -89,17 +89,24 @@ async fn youtube(http: &Client, query: &str) -> Result<Vec<Track>> {
 }
 
 async fn spotify(http: &Client, query: &str) -> Result<Vec<Track>> {
-    let id = std::env::var("SPOTIFY_CLIENT_ID").context("Missing SPOTIFY_CLIENT_ID")?;
-    let secret = std::env::var("SPOTIFY_CLIENT_SECRET").context("Missing SPOTIFY_CLIENT_SECRET")?;
-    let response = http
-        .post("https://accounts.spotify.com/api/token")
-        .basic_auth(id, Some(secret))
-        .form(&[("grant_type", "client_credentials")])
-        .send()
-        .await
-        .map_err(|_| anyhow::anyhow!("Spotify connection error"))?;
-    let token = json(response).await?;
-    let token = token["access_token"].as_str().context("Invalid token")?;
+    let token = if crate::spotify::logged_in() {
+        crate::spotify::access_token().await?
+    } else {
+        let id = std::env::var("SPOTIFY_CLIENT_ID").context("Missing SPOTIFY_CLIENT_ID")?;
+        let secret =
+            std::env::var("SPOTIFY_CLIENT_SECRET").context("Missing SPOTIFY_CLIENT_SECRET")?;
+        let response = http
+            .post("https://accounts.spotify.com/api/token")
+            .basic_auth(id, Some(secret))
+            .form(&[("grant_type", "client_credentials")])
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("Spotify connection error"))?;
+        json(response).await?["access_token"]
+            .as_str()
+            .context("Invalid token")?
+            .to_owned()
+    };
     let response = http
         .get("https://api.spotify.com/v1/search")
         .bearer_auth(token)
@@ -155,16 +162,21 @@ pub async fn search(config: Config, query: String) -> (Vec<Track>, Vec<String>) 
     };
     let (yt, sp) = tokio::join!(
         async {
-            if config.catalog.youtube && std::env::var_os("YOUTUBE_API_KEY").is_some() {
-                youtube(&http, &query).await
+            if config.catalog.youtube {
+                if std::env::var_os("YOUTUBE_API_KEY").is_some() {
+                    youtube(&http, &query).await
+                } else {
+                    crate::youtube::search(&query).await
+                }
             } else {
                 Ok(Vec::new())
             }
         },
         async {
             if config.catalog.spotify
-                && std::env::var_os("SPOTIFY_CLIENT_ID").is_some()
-                && std::env::var_os("SPOTIFY_CLIENT_SECRET").is_some()
+                && (crate::spotify::logged_in()
+                    || (std::env::var_os("SPOTIFY_CLIENT_ID").is_some()
+                        && std::env::var_os("SPOTIFY_CLIENT_SECRET").is_some()))
             {
                 spotify(&http, &query).await
             } else {
