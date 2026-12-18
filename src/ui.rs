@@ -5,7 +5,7 @@ use crate::{
     download,
     mascot::{self, Mood},
     model::{Source, Track},
-    spotify, youtube,
+    playlist, spotify, youtube,
 };
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -23,7 +23,7 @@ use std::{
 use tokio::sync::mpsc;
 
 enum Message {
-    Search(u64, Vec<Track>, Vec<String>),
+    Provider(u64, &'static str, Result<Vec<Track>>),
     Download(Result<std::path::PathBuf>),
     Youtube(u64, Result<String>),
     Spotify(u64, RemoteReply, Result<Option<spotify::Playback>>),
@@ -70,6 +70,10 @@ struct App {
     remote_misses: u8,
     poll_pending: bool,
     last_poll: Instant,
+    playlist_view: Option<String>,
+    search_tasks: Vec<tokio::task::JoinHandle<()>>,
+    pending_searches: usize,
+    search_errors: Vec<String>,
 }
 
 fn key_name(key: KeyEvent) -> String {
@@ -134,6 +138,10 @@ impl App {
             remote_misses: 0,
             poll_pending: false,
             last_poll: Instant::now(),
+            playlist_view: None,
+            search_tasks: Vec::new(),
+            pending_searches: 0,
+            search_errors: Vec::new(),
         };
         app.filter();
         app
@@ -161,10 +169,20 @@ impl App {
     }
 
     fn changed(&mut self) {
+        self.cancel_search();
         self.generation = self.generation.wrapping_add(1);
         self.searching = false;
-        self.deadline = Some(Instant::now() + Duration::from_millis(400));
+        self.deadline = Some(Instant::now() + Duration::from_millis(250));
         self.filter();
+    }
+
+    fn cancel_search(&mut self) {
+        for task in self.search_tasks.drain(..) {
+            task.abort();
+        }
+        self.pending_searches = 0;
+        self.search_errors.clear();
+        self.searching = false;
     }
 
     fn tick_search(&mut self, tx: &mpsc::UnboundedSender<Message>) {
@@ -173,32 +191,64 @@ impl App {
             if self.query.trim().is_empty() {
                 return;
             }
-            self.searching = true;
-            let config = self.config.clone();
-            let query = self.query.clone();
             let generation = self.generation;
-            let tx = tx.clone();
-            tokio::spawn(async move {
-                let (tracks, errors) = catalog::search(config, query).await;
-                let _ = tx.send(Message::Search(generation, tracks, errors));
-            });
+            if self.config.catalog.youtube {
+                let query = self.query.clone();
+                let tx = tx.clone();
+                self.pending_searches += 1;
+                self.search_tasks.push(tokio::spawn(async move {
+                    let result = catalog::youtube_search(&query).await;
+                    let _ = tx.send(Message::Provider(generation, "YouTube", result));
+                }));
+            }
+            if self.config.catalog.spotify && catalog::spotify_enabled() {
+                let query = self.query.clone();
+                let tx = tx.clone();
+                self.pending_searches += 1;
+                self.search_tasks.push(tokio::spawn(async move {
+                    let result = catalog::spotify_search(&query).await;
+                    let _ = tx.send(Message::Provider(generation, "Spotify", result));
+                }));
+            }
+            self.searching = self.pending_searches > 0;
         }
     }
 
     fn message(&mut self, message: Message) {
         match message {
-            Message::Search(generation, tracks, errors) if generation == self.generation => {
-                self.searching = false;
-                self.offline = errors.iter().any(|e| e.contains("connection"));
-                self.results = tracks;
-                self.selected = self.selected.min(self.results.len().saturating_sub(1));
-                self.status = if errors.is_empty() {
-                    format!("{} results", self.results.len())
+            Message::Provider(generation, provider, result) if generation == self.generation => {
+                self.pending_searches = self.pending_searches.saturating_sub(1);
+                self.searching = self.pending_searches > 0;
+                match result {
+                    Ok(tracks) => {
+                        self.offline = false;
+                        for track in tracks {
+                            if !self.results.iter().any(|t| t.source == track.source) {
+                                self.results.push(track);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let error = format!("{provider}: {error}");
+                        self.offline |= error.contains("connection");
+                        self.search_errors.push(error);
+                    }
+                }
+                self.status = if self.search_errors.is_empty() {
+                    format!(
+                        "{} results{}",
+                        self.results.len(),
+                        if self.searching {
+                            " · searching…"
+                        } else {
+                            ""
+                        }
+                    )
                 } else {
-                    errors.join(" · ")
+                    self.search_errors.join(" · ")
                 };
             }
-            Message::Search(..) => {}
+            Message::Provider(..) => {}
             Message::Download(result) => {
                 self.downloading = false;
                 self.status = match result {
@@ -206,7 +256,13 @@ impl App {
                     Err(e) => format!("Download: {e}"),
                 };
                 self.library = catalog::library(&self.config.paths.music, "");
-                self.changed();
+                if self.playlist_view.is_some() {
+                    let status = self.status.clone();
+                    self.open_playlist();
+                    self.status = status;
+                } else if self.query.is_empty() {
+                    self.filter();
+                }
             }
             Message::Youtube(generation, result) if generation == self.playback_generation => {
                 self.resolving = false;
@@ -431,21 +487,86 @@ impl App {
             return;
         };
         let paths = self.config.paths.clone();
+        let name = match playlist::active(&paths.music) {
+            Ok(name) => name,
+            Err(error) => {
+                self.status = format!("Playlist: {error}");
+                return;
+            }
+        };
+        if let Source::Local(path) = &track.source {
+            self.status = match playlist::add_local(&paths.music, &name, path) {
+                Ok(()) => format!("Added to {name}"),
+                Err(error) => format!("Playlist: {error}"),
+            };
+            return;
+        }
+        if matches!(&track.source, Source::Spotify(_)) {
+            self.status =
+                "Spotify audio cannot be downloaded. Press a to save the Spotify reference.".into();
+            return;
+        }
         if !matches!(track.source, Source::Stream(_) | Source::Youtube(_)) {
             self.status = "Select a radio with a file URL or a YouTube result.".into();
             return;
         }
         self.downloading = true;
-        self.status = "Downloading…".into();
+        self.status = format!("Downloading audio to {name}…");
         let tx = tx.clone();
         tokio::spawn(async move {
-            let result = match track.source {
-                Source::Stream(url) => download::audio(&url, &paths.music).await,
-                Source::Youtube(url) => download::video(&url, &paths.videos).await,
+            let result = match (playlist::audio_dir(&paths.music, &name), track.source) {
+                (Ok(dir), Source::Stream(url)) => download::audio(&url, &dir).await,
+                (Ok(dir), Source::Youtube(url)) => youtube::download_audio(&url, &dir).await,
+                (Err(error), _) => Err(error),
                 _ => unreachable!(),
             };
+            let result = result.and_then(|path| {
+                playlist::add_local(&paths.music, &name, &path)?;
+                Ok(path)
+            });
             let _ = tx.send(Message::Download(result));
         });
+    }
+
+    fn open_playlist(&mut self) {
+        let root = &self.config.paths.music;
+        let result = playlist::active(root).and_then(|name| {
+            playlist::create(root, &name)?;
+            let tracks = playlist::load(root, &name)?;
+            Ok((name, tracks))
+        });
+        match result {
+            Ok((name, tracks)) => {
+                self.cancel_search();
+                self.generation = self.generation.wrapping_add(1);
+                self.deadline = None;
+                self.searching = false;
+                self.playlist_view = Some(name.clone());
+                self.results = tracks;
+                self.selected = 0;
+                self.queue_focus = false;
+                self.status = format!("Playlist: {name}");
+            }
+            Err(error) => self.status = format!("Playlist: {error}"),
+        }
+    }
+
+    fn add_to_playlist(&mut self) {
+        let Some(track) = self.selected_track() else {
+            return;
+        };
+        let root = &self.config.paths.music;
+        let result = playlist::active(root).and_then(|name| {
+            playlist::add_many(root, &name, vec![track])?;
+            Ok(name)
+        });
+        self.status = match result {
+            Ok(name) => format!("Added to {name}"),
+            Err(error) => format!("Playlist: {error}"),
+        };
+        if self.playlist_view.is_some() {
+            self.open_playlist();
+        }
     }
 
     fn key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Message>) -> bool {
@@ -470,8 +591,16 @@ impl App {
         }
         let keys = &self.config.keys;
         if name == keys.search {
+            if self.playlist_view.take().is_some() {
+                self.query.clear();
+                self.filter();
+            }
             self.editing = true;
             self.queue_focus = false;
+        } else if name == "l" {
+            self.open_playlist();
+        } else if name == "a" {
+            self.add_to_playlist();
         } else if name == keys.focus {
             self.queue_focus = !self.queue_focus;
         } else if name == "up" || name == "down" {
@@ -626,7 +755,11 @@ fn draw(frame: &mut Frame, app: &App, tick: usize) {
         Some(app.queue_selected)
     });
     frame.render_stateful_widget(
-        list("Results", app.results.iter().collect(), !app.queue_focus),
+        list(
+            app.playlist_view.as_deref().unwrap_or("Results"),
+            app.results.iter().collect(),
+            !app.queue_focus,
+        ),
         columns[0],
         &mut selected,
     );
@@ -673,7 +806,7 @@ fn draw(frame: &mut Frame, app: &App, tick: usize) {
         bottom[1],
     );
     let k = &app.config.keys;
-    frame.render_widget(Paragraph::new(format!("{} search · ↑↓ move · Enter open · {} play · {}/{} next/prev · {}/{} vol · {} repeat · {} shuffle · {} queue · {} download · {} focus · {} quit",
+    frame.render_widget(Paragraph::new(format!("{} search · ↑↓ move · Enter open · {} play · {}/{} next/prev · {}/{} vol · {} repeat · {} shuffle · {} queue · {} download · a add · l playlist · {} focus · {} quit",
         k.search, k.play, k.next, k.previous, k.volume_up, k.volume_down, k.repeat, k.shuffle, k.queue, k.download, k.focus, k.quit))
         .style(Style::default().fg(muted)).wrap(ratatui::widgets::Wrap { trim: true })
         .block(Block::default().borders(Borders::ALL)), rows[3]);
@@ -775,5 +908,40 @@ mod tests {
         assert!(app.queue_focus);
         let mut terminal = Terminal::new(TestBackend::new(100, 25)).unwrap();
         terminal.draw(|frame| draw(frame, &app, 0)).unwrap();
+    }
+
+    #[test]
+    fn playlist_keys_persist_selected_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Piano.mp3"), []).unwrap();
+        let mut config = Config::default();
+        config.paths.music = dir.path().to_owned();
+        let mut app = App::new(config);
+        let (tx, _) = mpsc::unbounded_channel();
+        app.key(key(KeyCode::Char('a')), &tx);
+        app.key(key(KeyCode::Char('l')), &tx);
+        assert_eq!(app.playlist_view.as_deref(), Some("Downloads"));
+        assert_eq!(app.results.len(), 1);
+        app.key(key(KeyCode::Char('/')), &tx);
+        assert!(app.playlist_view.is_none());
+        assert!(app.editing);
+    }
+
+    #[test]
+    fn stale_provider_results_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.paths.music = dir.path().to_owned();
+        let mut app = App::new(config);
+        app.changed();
+        app.message(Message::Provider(
+            0,
+            "YouTube",
+            Ok(vec![Track {
+                title: "Old".into(),
+                source: Source::Youtube("https://www.youtube.com/watch?v=abcdefghijk".into()),
+            }]),
+        ));
+        assert!(app.results.is_empty());
     }
 }

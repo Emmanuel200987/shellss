@@ -137,6 +137,24 @@ async fn spotify(http: &Client, query: &str) -> Result<Vec<Track>> {
         .collect())
 }
 
+pub fn spotify_enabled() -> bool {
+    crate::spotify::logged_in()
+        || (std::env::var_os("SPOTIFY_CLIENT_ID").is_some()
+            && std::env::var_os("SPOTIFY_CLIENT_SECRET").is_some())
+}
+
+pub async fn youtube_search(query: &str) -> Result<Vec<Track>> {
+    if std::env::var_os("YOUTUBE_API_KEY").is_some() {
+        youtube(&client()?, query).await
+    } else {
+        crate::youtube::search(query).await
+    }
+}
+
+pub async fn spotify_search(query: &str) -> Result<Vec<Track>> {
+    spotify(&client()?, query).await
+}
+
 pub async fn search(config: Config, query: String) -> (Vec<Track>, Vec<String>) {
     let root = config.paths.music.clone();
     let local_query = query.clone();
@@ -156,29 +174,17 @@ pub async fn search(config: Config, query: String) -> (Vec<Track>, Vec<String>) 
     if query.trim().is_empty() {
         return (tracks, errors);
     }
-    let http = match client() {
-        Ok(http) => http,
-        Err(e) => return (tracks, vec![e.to_string()]),
-    };
     let (yt, sp) = tokio::join!(
         async {
             if config.catalog.youtube {
-                if std::env::var_os("YOUTUBE_API_KEY").is_some() {
-                    youtube(&http, &query).await
-                } else {
-                    crate::youtube::search(&query).await
-                }
+                youtube_search(&query).await
             } else {
                 Ok(Vec::new())
             }
         },
         async {
-            if config.catalog.spotify
-                && (crate::spotify::logged_in()
-                    || (std::env::var_os("SPOTIFY_CLIENT_ID").is_some()
-                        && std::env::var_os("SPOTIFY_CLIENT_SECRET").is_some()))
-            {
-                spotify(&http, &query).await
+            if config.catalog.spotify && spotify_enabled() {
+                spotify_search(&query).await
             } else {
                 Ok(Vec::new())
             }

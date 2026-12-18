@@ -1,6 +1,7 @@
 use crate::model::{Source, Track};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 async fn run(args: &[&str]) -> Result<Vec<u8>> {
@@ -72,4 +73,86 @@ pub async fn resolve(url: &str) -> Result<String> {
         .context("YouTube returned no audio URL")?;
     crate::download::http_url(stream)?;
     Ok(stream.to_owned())
+}
+
+fn video_url(input: &str) -> Result<reqwest::Url> {
+    let url = crate::download::http_url(input)?;
+    let id = match url.host_str() {
+        Some("www.youtube.com" | "youtube.com" | "music.youtube.com") if url.path() == "/watch" => {
+            url.query_pairs()
+                .find(|(key, _)| key == "v")
+                .map(|(_, value)| value.into_owned())
+        }
+        Some("youtu.be") => url
+            .path_segments()
+            .and_then(|mut parts| parts.next())
+            .map(str::to_owned),
+        _ => None,
+    }
+    .context("Expected a YouTube video URL")?;
+    if id.len() != 11
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        bail!("Invalid YouTube video ID");
+    }
+    Ok(url)
+}
+
+pub async fn download_audio(input: &str, directory: &Path) -> Result<PathBuf> {
+    let url = video_url(input)?;
+    tokio::fs::create_dir_all(directory).await?;
+    let output = tokio::process::Command::new("yt-dlp")
+        .args([
+            "--no-playlist",
+            "--no-overwrites",
+            "--no-simulate",
+            "--no-progress",
+            "--extract-audio",
+            "--audio-format",
+            "mp3",
+            "--audio-quality",
+            "0",
+            "-P",
+        ])
+        .arg(directory)
+        .args([
+            "-o",
+            "%(title).120B [%(id)s].%(ext)s",
+            "--print",
+            "after_move:filepath",
+            "--",
+        ])
+        .arg(url.as_str())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("Install yt-dlp and ffmpeg to download audio")?;
+    if !output.status.success() {
+        bail!("Audio download failed. Check yt-dlp, ffmpeg and access to the video");
+    }
+    let stdout = String::from_utf8(output.stdout)?;
+    let path = stdout
+        .lines()
+        .last()
+        .context("yt-dlp did not report an audio path")?;
+    let path = PathBuf::from(path);
+    if !path.is_file() {
+        bail!("Downloaded audio file was not found");
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_video_links_only() {
+        assert!(video_url("https://www.youtube.com/watch?v=abcdefghijk").is_ok());
+        assert!(video_url("https://youtu.be/abcdefghijk").is_ok());
+        assert!(video_url("https://example.org/watch?v=abcdefghijk").is_err());
+        assert!(video_url("https://www.youtube.com/playlist?list=abcdefghijk").is_err());
+    }
 }

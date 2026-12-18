@@ -109,7 +109,7 @@ pub async fn login(client_id: String) -> Result<()> {
         .append_pair("redirect_uri", REDIRECT)
         .append_pair(
             "scope",
-            "user-read-playback-state user-modify-playback-state",
+            "user-read-playback-state user-modify-playback-state playlist-read-private",
         )
         .append_pair("code_challenge_method", "S256")
         .append_pair("code_challenge", &challenge)
@@ -209,6 +209,99 @@ pub fn track_uri(input: &str) -> Result<String> {
     Ok(format!("spotify:track:{id}"))
 }
 
+fn playlist_id(input: &str) -> Result<String> {
+    let id = if let Some(id) = input.strip_prefix("spotify:playlist:") {
+        id.to_owned()
+    } else {
+        let url = Url::parse(input).context("Invalid Spotify playlist URL")?;
+        if url.host_str() != Some("open.spotify.com") {
+            bail!("Invalid Spotify host");
+        }
+        let parts: Vec<_> = url
+            .path_segments()
+            .context("Invalid Spotify path")?
+            .collect();
+        if parts.len() != 2 || parts[0] != "playlist" {
+            bail!("Expected a Spotify playlist URL");
+        }
+        parts[1].to_owned()
+    };
+    if id.len() != 22 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        bail!("Invalid Spotify playlist ID");
+    }
+    Ok(id)
+}
+
+pub async fn playlist_tracks(input: &str) -> Result<Vec<crate::model::Track>> {
+    use crate::model::{Source, Track};
+    let id = playlist_id(input)?;
+    let token = access_token().await?;
+    let http = client()?;
+    let mut tracks = Vec::new();
+    let mut offset = 0_usize;
+    loop {
+        let response = http
+            .get(format!("https://api.spotify.com/v1/playlists/{id}/items"))
+            .bearer_auth(&token)
+            .query(&[("limit", 50), ("offset", offset)])
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("Spotify connection error"))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!(
+                "Spotify playlist request failed ({status}). Sign in again to grant playlist access"
+            );
+        }
+        let page: Value = response
+            .json()
+            .await
+            .context("Invalid Spotify playlist response")?;
+        let items = page["items"].as_array().context("Missing playlist items")?;
+        if items.is_empty() {
+            break;
+        }
+        for entry in items {
+            let item = if entry["item"].is_null() {
+                &entry["track"]
+            } else {
+                &entry["item"]
+            };
+            if item["type"].as_str().is_some_and(|kind| kind != "track") {
+                continue;
+            }
+            let Some(name) = item["name"].as_str() else {
+                continue;
+            };
+            let Some(url) = item["external_urls"]["spotify"].as_str() else {
+                continue;
+            };
+            if track_uri(url).is_err() {
+                continue;
+            }
+            let artists = item["artists"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a["name"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            tracks.push(Track {
+                title: format!("{name} — {artists}"),
+                source: Source::Spotify(url.into()),
+            });
+        }
+        offset += items.len();
+        if page["next"].is_null() {
+            break;
+        }
+        if offset >= 100_000 {
+            bail!("Playlist exceeds the 100,000 item safety limit");
+        }
+    }
+    Ok(tracks)
+}
+
 pub enum Command {
     Play(String),
     Pause,
@@ -281,5 +374,10 @@ mod tests {
             format!("spotify:track:{id}")
         );
         assert!(track_uri("https://example.org/track/123").is_err());
+        assert_eq!(
+            playlist_id("spotify:playlist:0123456789abcdefghijkl").unwrap(),
+            id
+        );
+        assert!(playlist_id("https://example.org/playlist/0123456789abcdefghijkl").is_err());
     }
 }

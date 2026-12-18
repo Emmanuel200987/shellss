@@ -62,6 +62,7 @@ shellss --config /path/to/config.toml
 ```
 
 The TUI filters local results as you type and debounces remote searches. Press `/` to search and `Enter` or `Esc` to leave the search field.
+YouTube and Spotify results appear independently as each provider responds. Typing again cancels the previous search.
 
 | Key | Action |
 | --- | --- |
@@ -73,10 +74,74 @@ The TUI filters local results as you type and debounces remote searches. Press `
 | + / - | Adjust volume |
 | r / s | Toggle repeat / shuffle |
 | q | Add the selected playable item to the queue |
-| d | Download a configured audio file or YouTube video |
+| d | Download selected YouTube audio or a direct audio URL into the active playlist |
+| a | Add the selected item to the active playlist without downloading |
+| l | Open the active playlist |
 | Ctrl+C | Quit |
 
 Downloaded audio is stored in the music directory. The library is scanned on startup and after downloads from the TUI. Restart shellss to pick up files added externally while the search field is empty. Local playback works offline. A configured audio URL uses its downloaded copy when available.
+
+## Playlists and downloads
+
+The default active playlist is `Downloads`. Create or select another playlist before downloading.
+
+```sh
+shellss playlist create "Favorites"
+shellss playlist use "Favorites"
+shellss playlist list
+shellss playlist show "Favorites"
+shellss playlist download "Favorites" "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+In the TUI, search for a song, select a YouTube result and press `d`. shellss runs yt-dlp and FFmpeg in the background, converts the audio to MP3, and adds the local file to the active playlist. Press `l` to view it. A direct audio URL configured as a radio can also be downloaded when it has a supported file extension. Press `a` to save a reference without downloading. Press `q` to add an item to the temporary playback queue.
+
+Audio files are stored under the configured music directory in `playlists/p-NAME/`. Each playlist also has a `playlist.m3u8` file in that folder. Playlist metadata and the active selection are stored under `.shellss/playlists/` within the music directory. Local audio remains playable offline. Downloads require network access, yt-dlp and FFmpeg. The TUI shows a downloading status and reports completion or failure.
+
+Import a Spotify playlist after signing in with the updated permission
+
+```sh
+shellss spotify-login --client-id YOUR_CLIENT_ID
+shellss playlist import "Favorites" "https://open.spotify.com/playlist/PLAYLIST_ID"
+shellss playlist use "Favorites"
+```
+
+Import copies track references and titles into the local playlist. Spotify tracks play through Spotify Connect with Premium and an active device. Spotify's API does not provide downloadable audio and its [developer terms prohibit facilitating Spotify audio downloads](https://developer.spotify.com/documentation/web-api/reference/get-playlist). Unavailable items and non-track items are skipped. Reimporting merges references without duplicating identical sources. If you signed in with an earlier version, sign in again to grant `playlist-read-private`.
+
+### Download setup by operating system
+
+**Windows PowerShell**
+
+```powershell
+winget install --id yt-dlp.yt-dlp -e
+winget install --id Gyan.FFmpeg -e
+winget install --id DenoLand.Deno -e
+git pull
+cargo install --path . --locked --force
+```
+
+Run the last two commands inside the cloned shellss repository. Open a new PowerShell window after installing tools. Stop any running shellss process before reinstalling.
+
+**Ubuntu / Debian / WSL**
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libasound2-dev ffmpeg pipx
+pipx install 'yt-dlp[default]'
+pipx ensurepath
+```
+
+Install a supported JavaScript runtime such as [Deno](https://docs.deno.com/runtime/getting_started/installation/), then reopen the shell. From the shellss repository, run `git pull && sh install.sh`.
+
+**macOS**
+
+```sh
+xcode-select --install
+brew install yt-dlp ffmpeg deno
+git pull
+sh install.sh
+```
+
+The last two commands run inside the shellss repository. Install Rust with [rustup](https://rust-lang.org/tools/install/) if Cargo is unavailable. On all systems, check `yt-dlp --version`, `ffmpeg -version` and `deno --version` if playback or downloads fail. Keep yt-dlp updated through its installation manager.
 
 ## Configuration
 
