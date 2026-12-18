@@ -14,7 +14,7 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 mkdir -p "$tmp/project" "$tmp/tools" "$tmp/home"
-cp "$root/install.sh" "$root/config.example.toml" "$tmp/project/"
+cp "$root/install.sh" "$root/config.example.toml" "$root/Cargo.toml" "$root/Cargo.lock" "$tmp/project/"
 cat > "$tmp/tools/rustc" <<'EOF'
 #!/bin/sh
 printf 'rustc 1.85.0\n'
@@ -49,6 +49,12 @@ printf '\n' >> "$HOME/.config/shellss/config.toml"
 config_sum=$(cksum "$HOME/.config/shellss/config.toml")
 profile_sum=$(cksum "$HOME/.bashrc")
 sh "$tmp/project/install.sh"
+[ "$config_sum" = "$(cksum "$HOME/.config/shellss/config.toml")" ]
+[ "$profile_sum" = "$(cksum "$HOME/.bashrc")" ]
+cp "$tmp/project/target/release/shellss" "$tmp/project/shellss"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/tools/rustc"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/tools/cargo"
+sh "$tmp/project/install.sh" --no-modify-path
 [ "$config_sum" = "$(cksum "$HOME/.config/shellss/config.toml")" ]
 [ "$profile_sum" = "$(cksum "$HOME/.bashrc")" ]
 printf 'Idempotent installation verified.\n'

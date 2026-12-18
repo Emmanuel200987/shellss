@@ -6,41 +6,56 @@ fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "Missing $1. Install it and run this script again."; }
 
 modify_path=1
+source_build=0
 for arg in "$@"; do
     case "$arg" in
         --no-modify-path) modify_path=0 ;;
-        --help) say "Usage: sh install.sh [--no-modify-path]"; exit 0 ;;
+        --source) source_build=1 ;;
+        --help) say "Usage: sh install.sh [--no-modify-path] [--source]"; exit 0 ;;
         *) fail "Unknown option: $arg" ;;
     esac
 done
 
 [ -n "${HOME:-}" ] || fail "HOME is not set."
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-need rustc
-need cargo
-version=$(rustc --version | awk '{print $2}')
-major=$(printf '%s' "$version" | cut -d. -f1)
-minor=$(printf '%s' "$version" | cut -d. -f2)
-case "$major:$minor" in *[!0-9:]*|:*) fail "Unrecognized Rust version: $version" ;; esac
-[ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 85 ]; } || fail "Rust 1.85 or newer is required."
-
-case "$(uname -s)" in
-    Linux)
-        need pkg-config
-        pkg-config --exists alsa || fail "ALSA headers are missing. Install libasound2-dev or alsa-lib-devel."
-        ;;
-    Darwin) need xcode-select; xcode-select -p >/dev/null 2>&1 || fail "Install the Xcode Command Line Tools." ;;
+system=$(uname -s)
+case "$system" in
+    Linux|Darwin) ;;
     *) fail "This installer supports Linux, macOS and WSL." ;;
 esac
-for optional in ffmpeg yt-dlp; do
+
+if [ "$source_build" -eq 0 ] && [ -f "$root/shellss" ]; then
+    binary="$root/shellss"
+    [ -x "$binary" ] || fail "The bundled shellss binary is not executable."
+    say "Using bundled binary: $binary"
+else
+    [ -f "$root/Cargo.toml" ] || fail "Source files are missing. Use the bundled binary or clone the repository."
+    need rustc
+    need cargo
+    version=$(rustc --version | awk '{print $2}')
+    major=$(printf '%s' "$version" | cut -d. -f1)
+    minor=$(printf '%s' "$version" | cut -d. -f2)
+    case "$major:$minor" in *[!0-9:]*|:*) fail "Unrecognized Rust version: $version" ;; esac
+    [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 85 ]; } || fail "Rust 1.85 or newer is required."
+    case "$system" in
+        Linux)
+            need pkg-config
+            pkg-config --exists alsa || fail "ALSA headers are missing. Install libasound2-dev or alsa-lib-devel."
+            ;;
+        Darwin) need xcode-select; xcode-select -p >/dev/null 2>&1 || fail "Install the Xcode Command Line Tools." ;;
+    esac
+    if [ -f "$root/Cargo.lock" ]; then
+        cargo build --release --locked --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
+    else
+        cargo build --release --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
+    fi
+    binary="$root/target/release/shellss"
+    [ -f "$binary" ] || fail "Cargo did not produce the expected binary."
+fi
+
+for optional in ffmpeg yt-dlp deno; do
     command -v "$optional" >/dev/null 2>&1 || say "Warning: $optional is unavailable for features that require it."
 done
-
-if [ -f "$root/Cargo.lock" ]; then
-    cargo build --release --locked --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
-else
-    cargo build --release --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
-fi
 
 bindir="$HOME/.local/bin"
 configdir="$HOME/.config/shellss"
@@ -54,7 +69,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-cp "$root/target/release/shellss" "$tmpbin"
+cp "$binary" "$tmpbin"
 chmod 755 "$tmpbin"
 mv -f -- "$tmpbin" "$bindir/shellss"
 tmpbin=

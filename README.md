@@ -4,6 +4,24 @@ A terminal music player and multimedia downloader written in Rust. Search and pl
 
 ## Installation
 
+### Linux and macOS binary releases
+
+Download the archive matching your system and CPU from [GitHub Releases](https://github.com/Emmanuel200987/shellss/releases). Linux and macOS packages are built for x86_64 and aarch64. Check your architecture with `uname -m`. Linux packages target glibc 2.35 or newer and require the ALSA runtime. macOS packages target macOS 13 or newer. The macOS binaries are unsigned and unnotarized.
+
+Extract each archive into a new directory. This example uses the Linux x86_64 archive
+
+```sh
+sha256sum -c shellss-v0.4.0-linux-x86_64.tar.gz.sha256
+mkdir shellss-unpacked
+tar -xzf shellss-v0.4.0-linux-x86_64.tar.gz -C shellss-unpacked
+cd shellss-unpacked
+sh install.sh
+```
+
+On macOS, choose `macos-aarch64` for Apple Silicon or `macos-x86_64` for Intel and verify the matching checksum with `shasum -a 256 -c ARCHIVE_NAME.sha256`. Linux ARM64 uses `linux-aarch64`. The installer uses the bundled binary without requiring Rust. Open a new terminal after installation. Use `sh install.sh --no-modify-path` to leave shell profiles unchanged.
+
+Install yt-dlp, FFmpeg and Deno for YouTube search, playback and downloads. See [Download setup by operating system](#download-setup-by-operating-system). If macOS blocks an unsigned binary, review the download and build from source using the instructions below.
+
 ### Windows PowerShell
 
 Use the native PowerShell installer on Windows 10 or 11. Install [Git](https://git-scm.com/download/win) and make sure `winget` is available through Windows App Installer.
@@ -61,7 +79,7 @@ sh install.sh
 shellss
 ```
 
-The installer builds a release binary, installs it in `~/.local/bin`, and creates `~/.config/shellss/config.toml` if it does not already exist. It adds the binary directory to the appropriate Bash, Zsh or Fish startup configuration. Open a new terminal to apply the PATH change. To manage PATH yourself, run `sh install.sh --no-modify-path`. Existing configuration is preserved on reinstall. The installer does not install system packages or use sudo.
+The installer builds a release binary from source when no bundled binary is present. It installs the binary in `~/.local/bin` and creates `~/.config/shellss/config.toml` if it does not already exist. It adds the binary directory to the appropriate Bash, Zsh or Fish startup configuration. Open a new terminal to apply the PATH change. To manage PATH yourself, run `sh install.sh --no-modify-path`. Use `sh install.sh --source` to force a source build. Existing configuration is preserved on reinstall. The installer does not install system packages or use sudo.
 
 Install `ffmpeg` for YouTube and radio playback and local video processing. YouTube search and playback use `yt-dlp`, which may also require a supported JavaScript runtime such as Deno. These tools are optional for local music playback.
 
@@ -242,6 +260,7 @@ cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 sh tests/install-smoke.sh
+sh tests/package-unix-smoke.sh
 ```
 
 On Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\install-windows-smoke.ps1`. The unit tests do not require credentials or an audio device. Installer smoke tests use a temporary home directory and simulated build tools.

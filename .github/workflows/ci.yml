@@ -29,3 +29,4 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: sh tests/install-smoke.sh
+      - run: sh tests/package-unix-smoke.sh
